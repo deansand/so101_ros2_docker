@@ -1,0 +1,250 @@
+# so101_ros2 у Docker — повний README
+
+Цей документ описує повний цикл: збірку образу, запуск реального робота (leader+follower через USB), і перевірку/діагностику типових проблем. Зібраний на основі реального проходження всіх етапів.
+
+---
+
+## 1. Структура файлів
+
+```
+so101_docker/
+├── Dockerfile
+├── docker-compose.yml
+├── entrypoint.sh
+├── cyclonedds.xml        # опційний конфіг DDS (див. розділ 12)
+└── calibration/          # ваші JSON-файли калібрування зберігаються тут
+```
+
+## 2. Передумови на хості (Ubuntu/Debian)
+
+```bash
+sudo apt update
+sudo apt install -y docker.io docker-compose-v2
+sudo usermod -aG docker $USER   # перелогінитись після цього
+
+# Дозволити контейнеру підключатись до X-сервера (для RViz)
+xhost +local:docker
+```
+
+`xhost +local:docker` потрібно виконувати **після кожного перезавантаження хоста**, перед запуском контейнера.
+
+## 3. Збірка образу
+
+```bash
+cd ~/so101_docker
+docker compose build --no-cache
+```
+
+Збірка займає ~15-30 хв.
+
+## 4. Запуск контейнера
+
+```bash
+docker compose up -d
+docker compose exec so101 bash
+```
+
+### ⚠️ Перший раз у щойно створеному контейнері
+
+```bash
+conda init
+exec bash
+conda activate lerobot_ros2
+```
+
+`conda init` потрібен **щоразу, коли контейнер пересоздається** (`docker compose down` + `up`, не просто `exec`) — зміни в `.bashrc` не зберігаються між пересозданнями контейнера, лише між `exec`-сесіями того самого контейнера.
+
+### ⚠️ Перевірка, що ви точно в правильному/єдиному контейнері
+
+```bash
+docker ps
+```
+
+Перевірте, що `so101_ros2` — **єдиний** запущений контейнер цього проєкту. Якщо бачите дублікати (наприклад, старий контейнер, який не зупинився коректно) — це джерело плутанини: різні `docker compose exec` можуть резолвитись неочікувано. За потреби:
+
+```bash
+docker compose down
+docker ps -a              # перевірте, чи не лишилось "завислих" контейнерів
+docker compose up -d
+```
+
+## 5. Перевірка USB-портів і визначення leader/follower
+
+```bash
+ls -l /dev/ttyACM*          # мають бути видні обидва порти, група dialout
+lsusb                        # обидва адаптери мають з'явитись (QinHeng/CH340 чіпи)
+
+conda activate lerobot_ros2
+lerobot-find-port            # інтерактивно визначає який порт — який робот
+```
+
+Запишіть результат — наприклад: `ttyACM0 = leader (Gili)`, `ttyACM1 = follower (Tzili)`.
+
+## 6. Налаштування ID моторів (тільки якщо мотори "не знайдені")
+
+Якщо при підключенні бачите `RuntimeError: ... Missing motor IDs ... Full found motor list: {}` — мотори потребують first-time налаштування ID.
+
+**Follower:**
+```bash
+lerobot-setup-motors --robot.type=so101_follower --robot.port=/dev/ttyACM1
+```
+
+**Leader** (зверніть увагу — `--teleop.*`, не `--robot.*`):
+```bash
+lerobot-setup-motors --teleop.type=so101_leader --teleop.port=/dev/ttyACM0
+```
+
+Підключайте мотори по одному (від shoulder_pan до gripper), дотримуючись підказок скрипту. **Розберіть daisy-chain перед початком** — лише один мотор підключений до плати за раз.
+
+### Швидкий тест без ROS2 (ізольована перевірка)
+
+```bash
+python3 << 'EOF'
+from lerobot.motors.feetech import FeetechMotorsBus
+from lerobot.motors.motors_bus import Motor
+
+motors = {
+    "shoulder_pan": Motor(1, "sts3215", 0),
+    "shoulder_lift": Motor(2, "sts3215", 0),
+    "elbow_flex": Motor(3, "sts3215", 0),
+    "wrist_flex": Motor(4, "sts3215", 0),
+    "wrist_roll": Motor(5, "sts3215", 0),
+    "gripper": Motor(6, "sts3215", 0),
+}
+
+bus = FeetechMotorsBus(port="/dev/ttyACM1", motors=motors)  # змініть порт за потреби
+bus.connect()
+print("Connected! All motors found.")
+EOF
+```
+
+Якщо тут все ОК, а через ROS2 — ні, проблема в конфігах bridge, не в апаратурі.
+
+## 7. Калібрування
+
+**Follower:**
+```bash
+lerobot-calibrate --robot.type=so101_follower --robot.port=/dev/ttyACM1 --robot.id=Tzili
+```
+
+**Leader:**
+```bash
+lerobot-calibrate --teleop.type=so101_leader --teleop.port=/dev/ttyACM0 --teleop.id=Gili
+```
+
+Дотримуйтесь інтерактивних інструкцій (рух кожного суглоба по повному діапазону). Результат зберігається в `~/ros2_ws/src/so101_ros2/so101_ros2_bridge/config/calibration/<id>.json`.
+
+## 8. Конфігурація bridge
+
+Файли:
+```
+~/ros2_ws/src/so101_ros2/so101_ros2_bridge/config/so101_leader_params.yaml
+~/ros2_ws/src/so101_ros2/so101_ros2_bridge/config/so101_follower_params.yaml
+```
+
+Приклад коректного `so101_follower_params.yaml`:
+```yaml
+so101_follower_ros2_bridge:
+  ros__parameters:
+    port: "/dev/ttyACM1"
+    id: "Tzili"
+    calibration_dir: config/calibration/
+    use_degrees: true
+    max_relative_target: 10
+    disable_torque_on_disconnect: true
+    publish_rate: 50.0
+```
+
+### ⚠️ Поширені помилки в цих файлах (вже траплялись на практиці)
+- **Неправильні відступи YAML** — кожен рівень має бути рівно на 4 пробіли більше за попередній. Зайвий/відсутній пробіл ламає парсинг без явної помилки про синтаксис.
+- **`calibration_dir` з провідним `/`** (`/config/calibration`) — це абсолютний шлях від кореня системи, який не існує. Має бути **відносний**: `config/calibration/`.
+- Порти/ID мають точно відповідати результату з розділу 5.
+
+Після будь-яких правок:
+```bash
+cd ~/ros2_ws
+colcon build --symlink-install
+source install/setup.bash
+```
+
+## 9. Запуск телеоперації
+
+**Один термінал, не закривати:**
+```bash
+cd ~/ros2_ws
+source install/setup.bash
+ros2 launch so101_bringup so101_teleoperate.launch.py mode:=real expert:=human display:=true
+```
+
+Дочекайтесь, поки RViz відкриється і лог стабілізується (нові рядки перестають з'являтись щосекунди).
+
+**Очікувана нормальна поведінка:**
+- Follower тримає позицію (активний torque) — це нормально, не помилка.
+- Leader залишається м'яким/backdrivable (torque вимкнений) — щоб ви могли вільно рухати ним рукою.
+- Коли рухаєте leader, follower повторює рухи в реальному часі.
+
+## 10. Перевірка під час роботи (у новому терміналі)
+
+**Критично:** перевіряйте топіки/ноди **в новому терміналі, поки launch триває в першому** — не після його завершення. Завжди спочатку перевіряйте, чи launch реально живий — це перший крок діагностики (розділ 12).
+
+```bash
+docker compose exec so101 bash
+conda activate lerobot_ros2
+source ~/ros2_ws/install/setup.bash
+
+ps aux | grep -E "ros2_control_node|robot_state_publisher|leader_ros2_node|follower_ros2_node"
+```
+
+Якщо процеси є:
+```bash
+ros2 node list
+ros2 topic list
+ros2 topic hz /leader/joint_states     # порухайте leader під час виконання
+ros2 topic hz /follower/joint_states
+```
+
+## 11. Fixed Frame у RViz
+
+Корінь URDF-дерева — `base_link` (з префіксом неймспейсу `leader`/`follower` залежно від контексту). У RViz: **Global Options → Fixed Frame** — оберіть зі списку, що пропонує сам RViz (він показує лише реально доступні фрейми з активного TF-дерева).
+
+## 12. Діагностика "не рухається" — покроковий алгоритм
+
+Виконуйте по черзі, не пропускаючи кроки — кожен виключає окремий клас проблем:
+
+1. **`ps aux | grep ros2`** в окремому терміналі — чи launch взагалі живий? Якщо порожньо (лише сам grep) — launch не виконується, незалежно від вигляду термінала. Перезапустіть launch і саме в тому терміналі дочекайтесь явного підтвердження, що командний рядок (`$`) НЕ повернувся.
+2. **`docker ps`** — чи це точно один контейнер (не дублікат/старий "завислий" з попередньої сесії)?
+3. **`ros2 node list`** — чи піднялись ноди?
+4. Лог launch на помилки **саме під час старту**: `grep -iE "error|exception|fail" log.txt` — особливо рядки `controller_manager`, `*_ros2_node`.
+5. **`Motor check failed` / `Full found motor list: {}`** → апаратна проблема (живлення, daisy-chain кабель) або ID моторів не налаштовані → розділ 6.
+6. **`robot_state_publisher` показує "got segment ..." (успішно), але `controller_manager` зависає на "Subscribing to robot_description"** → поверніться до кроку 1, найчастіше виявляється, що launch вже не активний у момент перевірки.
+7. Якщо все живе, ноди є, топіки публікуються, але leader→follower не синхронізується — перевірте аргумент `expert:=human` і логи саме teleop/bridge-логіки.
+
+## 13. Корисні команди
+
+```bash
+# Вбити процес, що тримає порт зайнятим
+sudo fuser /dev/ttyACM0 /dev/ttyACM1
+sudo kill -9 <PID>
+
+# Перезапустити ROS2 daemon (іноді кеш застаріває)
+ros2 daemon stop && ros2 daemon start
+
+# Перевірити запущені контейнери (на хості, не в контейнері)
+docker ps
+
+# Перевірити мережеві інтерфейси контейнера (потрібен iproute2: sudo apt-get install -y iproute2)
+ip addr show
+hostname -I
+```
+
+## 14. Зупинка
+
+```bash
+docker compose down
+```
+
+Образ і `./calibration/` залишаються — `docker compose up -d` наступного разу не вимагає пересборки, але **вимагає повторного `conda init` + `exec bash`** в новому контейнері.
+
+---
+
+**Примітка щодо безпеки:** `privileged: true` дає контейнеру повний доступ до пристроїв хоста. Для довготривалого/спільного використання розгляньте заміну на точковий проброс `/dev/ttyACM*` через `devices:` у docker-compose, коли шляхи портів стабільні.
