@@ -8,7 +8,7 @@ FROM osrf/ros:humble-desktop AS base
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     ROS_DISTRO=humble \
-    RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+    RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 
 # ---------------------------------------------------------------------------
 # System dependencies
@@ -17,6 +17,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
         curl \
         wget \
+        nano \
+        vim \
         build-essential \
         cmake \
         python3-pip \
@@ -24,6 +26,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         python3-colcon-common-extensions \
         python3-catkin-pkg-modules \
         ros-humble-rmw-cyclonedds-cpp \
+        iproute2 \
+        net-tools \
         udev \
         usbutils \
         sudo \
@@ -60,7 +64,8 @@ ENV PATH=$CONDA_DIR/bin:$PATH
 # and set always-yes/show-channel-urls to avoid interactive hangs.
 RUN conda config --set always_yes yes \
     && conda create -v -n lerobot_ros2 python=3.10 \
-    && conda install -v -n lerobot_ros2 -c conda-forge "libstdcxx-ng>=12" "libgcc-ng>=12"
+    && conda install -v -n lerobot_ros2 -c conda-forge "libstdcxx-ng>=12" "libgcc-ng>=12" \
+    && conda init bash
 
 # ---------------------------------------------------------------------------
 # Forked LeRobot
@@ -99,7 +104,7 @@ RUN PATH="/usr/bin:$PATH" . /opt/ros/$ROS_DISTRO/setup.sh \
 # Shell environment
 # ---------------------------------------------------------------------------
 RUN echo "source /opt/ros/$ROS_DISTRO/setup.bash" >> /home/$USERNAME/.bashrc \
-    && echo "export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp" >> /home/$USERNAME/.bashrc \
+    && echo "export RMW_IMPLEMENTATION=rmw_fastrtps_cpp" >> /home/$USERNAME/.bashrc \
     && echo "source $ROS2_WS/install/setup.bash" >> /home/$USERNAME/.bashrc \
     && echo "export LECONDA_SITE_PACKAGES=$LECONDA_SITE_PACKAGES" >> /home/$USERNAME/.bashrc \
     && echo "export LEROBOT_SRC=$LEROBOT_SRC" >> /home/$USERNAME/.bashrc \
